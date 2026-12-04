@@ -109,10 +109,17 @@ namespace LidarPC
             btnRefreshSystem = new Button();
             objectList = new LidarPC.Controls.ObjectListControl();
             plot = new LidarPC.Controls.LidarPlotControl();
+            splitViews = new SplitContainer();
+            roomMap = new LidarPC.Controls.RoomMapControl();
+            btnResetRoom = new Button();
             statusStrip = new StatusStrip();
             lblStatus = new ToolStripStatusLabel();
             lblPollRate = new ToolStripStatusLabel();
             flowConnection.SuspendLayout();
+            ((System.ComponentModel.ISupportInitialize)splitViews).BeginInit();
+            splitViews.Panel1.SuspendLayout();
+            splitViews.Panel2.SuspendLayout();
+            splitViews.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)numPort).BeginInit();
             pnlBanner.SuspendLayout();
             tabControls.SuspendLayout();
@@ -943,11 +950,43 @@ namespace LidarPC
             // plot
             //
             plot.Dock = DockStyle.Fill;
-            plot.Location = new Point(0, 124);
+            plot.Location = new Point(0, 0);
             plot.Name = "plot";
-            plot.Size = new Size(920, 460);
-            plot.TabIndex = 4;
+            plot.Size = new Size(460, 460);
+            plot.TabIndex = 0;
             plot.ObjectClicked += plot_ObjectClicked;
+            //
+            // splitViews
+            //
+            splitViews.Dock = DockStyle.Fill;
+            splitViews.Location = new Point(0, 124);
+            splitViews.Name = "splitViews";
+            splitViews.Panel1.Controls.Add(plot);
+            splitViews.Panel2.Controls.Add(roomMap);
+            splitViews.Panel2.Controls.Add(btnResetRoom);
+            splitViews.Size = new Size(920, 460);
+            splitViews.SplitterDistance = 460;
+            splitViews.TabIndex = 4;
+            //
+            // roomMap
+            //
+            roomMap.Dock = DockStyle.Fill;
+            roomMap.Location = new Point(0, 30);
+            roomMap.Name = "roomMap";
+            roomMap.Size = new Size(456, 430);
+            roomMap.TabIndex = 1;
+            //
+            // btnResetRoom
+            //
+            btnResetRoom.Dock = DockStyle.Top;
+            btnResetRoom.Enabled = false;
+            btnResetRoom.Location = new Point(0, 0);
+            btnResetRoom.Name = "btnResetRoom";
+            btnResetRoom.Size = new Size(456, 30);
+            btnResetRoom.TabIndex = 0;
+            btnResetRoom.Text = "Clear room map (re-learn walls)";
+            btnResetRoom.UseVisualStyleBackColor = true;
+            btnResetRoom.Click += btnResetRoom_Click;
             //
             // statusStrip
             //
@@ -976,7 +1015,7 @@ namespace LidarPC
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(1280, 840);
-            Controls.Add(plot);
+            Controls.Add(splitViews);
             Controls.Add(objectList);
             Controls.Add(tabControls);
             Controls.Add(pnlBanner);
@@ -1016,6 +1055,10 @@ namespace LidarPC
             ((System.ComponentModel.ISupportInitialize)numStop).EndInit();
             tabSystem.ResumeLayout(false);
             tabSystem.PerformLayout();
+            splitViews.Panel1.ResumeLayout(false);
+            splitViews.Panel2.ResumeLayout(false);
+            ((System.ComponentModel.ISupportInitialize)splitViews).EndInit();
+            splitViews.ResumeLayout(false);
             statusStrip.ResumeLayout(false);
             statusStrip.PerformLayout();
             ResumeLayout(false);
@@ -1104,6 +1147,9 @@ namespace LidarPC
         private Button btnRefreshSystem;
         private LidarPC.Controls.ObjectListControl objectList;
         private LidarPC.Controls.LidarPlotControl plot;
+        private SplitContainer splitViews;
+        private LidarPC.Controls.RoomMapControl roomMap;
+        private Button btnResetRoom;
         private StatusStrip statusStrip;
         private ToolStripStatusLabel lblStatus;
         private ToolStripStatusLabel lblPollRate;

@@ -21,6 +21,8 @@ namespace LidarPi;
 /// Use it to run the whole system on the Windows PC.</item>
 /// <item><c>--check [--scans N]</c>: LiDAR smoke test (info, health, scan rate,
 /// front/left/back/right distances), then exit. Can be combined with <c>--simulate</c>.</item>
+/// <item><c>--gpio-check [--seconds N] [--motion]</c>: wiring test of the LEDs and the E-stop
+/// input (and, with <c>--motion</c>, the motion-enable output), then exit. No LiDAR needed.</item>
 /// </list>
 /// </remarks>
 public static class Program
@@ -31,14 +33,17 @@ public static class Program
     {
         bool simulate = HasFlag(args, "--simulate");
         bool check = HasFlag(args, "--check");
-        int scans = 20;
-        int scansIndex = Array.FindIndex(args, a => a.Equals("--scans", StringComparison.OrdinalIgnoreCase));
-        if (scansIndex >= 0 && scansIndex + 1 < args.Length && int.TryParse(args[scansIndex + 1], out int n)) scans = Math.Clamp(n, 1, 1000);
+        bool gpioCheck = HasFlag(args, "--gpio-check");
+        bool testMotion = HasFlag(args, "--motion");
+        int scansIndex = IndexOf(args, "--scans");
+        int secondsIndex = IndexOf(args, "--seconds");
+        int scans = IntAfter(args, scansIndex, 20, 1, 1000);
+        int seconds = IntAfter(args, secondsIndex, 15, 1, 600);
 
         // The generic host's command-line parser expects "--key value" pairs and would choke on
-        // our bare switches, so strip them before handing the rest (e.g. --urls) to the host.
+        // our bare switches, so strip them (and their numbers) before handing the rest (e.g. --urls) to the host.
         string[] hostArgs = args
-            .Where((a, i) => !IsOurFlag(a) && !(scansIndex >= 0 && i == scansIndex + 1))
+            .Where((a, i) => !IsOurFlag(a) && !(scansIndex >= 0 && i == scansIndex + 1) && !(secondsIndex >= 0 && i == secondsIndex + 1))
             .ToArray();
 
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -49,8 +54,14 @@ public static class Program
             ContentRootPath = AppContext.BaseDirectory,
         });
 
-        ConfigureServices(builder, simulate, check);
+        ConfigureServices(builder, simulate, check, gpioCheck);
         WebApplication app = builder.Build();
+
+        if (gpioCheck)
+        {
+            // --gpio-check: no web server, no LiDAR, no LCD - only the GPIO pins, then exit.
+            return app.Services.GetRequiredService<GpioCheck>().Run(seconds, testMotion);
+        }
 
         if (check)
         {
@@ -72,14 +83,40 @@ public static class Program
     /// <summary>True if the command line contains <paramref name="flag"/> (case-insensitive).</summary>
     private static bool HasFlag(string[] args, string flag) => args.Contains(flag, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Position of <paramref name="flag"/> in the arguments, or -1 if it is not there.</summary>
+    private static int IndexOf(string[] args, string flag) =>
+        Array.FindIndex(args, a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The number after the flag at <paramref name="index"/>, clamped to min..max, or
+    /// <paramref name="fallback"/> if the flag or a valid number is missing.
+    /// </summary>
+    private static int IntAfter(string[] args, int index, int fallback, int min, int max) =>
+        index >= 0 && index + 1 < args.Length && int.TryParse(args[index + 1], out int n) ? Math.Clamp(n, min, max) : fallback;
+
     /// <summary>Our own switches, which are removed before the host parses the command line.</summary>
     private static bool IsOurFlag(string arg) =>
         arg.Equals("--simulate", StringComparison.OrdinalIgnoreCase)
         || arg.Equals("--check", StringComparison.OrdinalIgnoreCase)
-        || arg.Equals("--scans", StringComparison.OrdinalIgnoreCase);
+        || arg.Equals("--scans", StringComparison.OrdinalIgnoreCase)
+        || arg.Equals("--gpio-check", StringComparison.OrdinalIgnoreCase)
+        || arg.Equals("--seconds", StringComparison.OrdinalIgnoreCase)
+        || arg.Equals("--motion", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Limits the log to warnings and errors for the check modes, so their printed table stays
+    /// readable. WHY category filters instead of SetMinimumLevel: appsettings.json sets
+    /// "Default": "Information", and a configured rule overrides the minimum level; a rule for a
+    /// named category is more specific, so it wins.
+    /// </summary>
+    private static void QuietLogging(WebApplicationBuilder builder)
+    {
+        builder.Logging.AddFilter("LidarPi", LogLevel.Warning);
+        builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
+    }
 
     /// <summary>Registers options, hardware wrappers, background services and the API.</summary>
-    private static void ConfigureServices(WebApplicationBuilder builder, bool simulate, bool check)
+    private static void ConfigureServices(WebApplicationBuilder builder, bool simulate, bool check, bool gpioCheck)
     {
         // Integrates with systemd: "Type=notify" readiness, journal log format, SIGTERM -> clean stop.
         // It is a no-op when not started by systemd (e.g. F5 in Visual Studio).
@@ -103,18 +140,24 @@ public static class Program
         builder.Services.AddSingleton<GpioChipLocator>();
         builder.Services.AddSingleton<LedController>();
         builder.Services.AddSingleton<SystemInfoService>();
-        builder.Services.AddSingleton<ShutdownService>();
-        builder.Services.AddTransient<ApiDeps>();
 
         // The one place where simulation and hardware differ for the LiDAR: everything else
         // only sees the abstract LidarDevice.
         if (simulate) builder.Services.AddSingleton<LidarDevice, SimulatedLidar>();
         else builder.Services.AddSingleton<LidarDevice, RpLidarA1>();
 
+        if (gpioCheck)
+        {
+            // --gpio-check prints its own results; warnings and GPIO errors still show.
+            QuietLogging(builder);
+            builder.Services.AddSingleton<GpioCheck>();
+            return;
+        }
+
         if (check)
         {
             // --check prints its own results; keep the log to warnings so the table stays readable.
-            builder.Logging.SetMinimumLevel(LogLevel.Warning);
+            QuietLogging(builder);
             builder.Services.AddSingleton<LidarCheck>();
             return;
         }
@@ -128,6 +171,14 @@ public static class Program
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SafetyMonitor>());
         builder.Services.AddSingleton<LcdDisplayManager>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<LcdDisplayManager>());
+        // Room map for the GUIs: only reads the scans, so it can never affect the safety loop.
+        builder.Services.AddSingleton<RoomMapper>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RoomMapper>());
+
+        // These depend on the safety loop, so they only exist in service mode (the check modes
+        // above return before SafetyMonitor is registered, and DI validation would fail).
+        builder.Services.AddSingleton<ShutdownService>();
+        builder.Services.AddTransient<ApiDeps>();
 
         // REST API: Basic auth on every endpoint.
         builder.Services.AddAuthentication(BasicAuthHandler.SchemeName)

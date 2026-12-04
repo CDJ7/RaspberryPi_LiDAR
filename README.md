@@ -3,8 +3,9 @@
 RPLIDAR A1M8 proximity and safety monitor: a C# program on a Raspberry Pi 5 (LiDAR, LEDs,
 E-stop, LCD, REST API) and a C# WinForms GUI on a Windows PC.
 
-> The full step-by-step bring-up guide (I2C, systemd service, wiring, troubleshooting) is
-> written in stage 6. This page covers working on the project from a **Linux laptop**.
+> The full step-by-step bring-up guide (I2C, systemd service, troubleshooting) is
+> written in stage 6. The pin map, E-stop wiring and the `--gpio-check` wiring test are in
+> [WIRING.md](WIRING.md). This page covers working on the project from a **Linux laptop**.
 
 ## Folders
 
@@ -60,6 +61,14 @@ python3 tools/linux-viewer/lidar_viewer.py --host localhost
 
 Log in with `admin` / `changeme`, press **Reset E-Stop** (the E-stop is latched at every start
 on purpose), and watch the simulated person walk toward the robot.
+
+The right-hand **room map** (both GUIs) shows the room the LiDAR is in. The Pi treats
+anything that returns the same distance for 8 s as wall, so keep the LiDAR still for the
+first few seconds. Anything in front of the walls is an object, and the closest one is
+highlighted with its distance and its gap to the wall behind it. The map is display-only:
+the safety loop never uses it. Press **Clear room map** after moving the robot
+(`POST /api/room/reset`; the map itself is `GET /api/room`). Tuning lives in
+`appsettings.json` → `LidarAgv:RoomMap`.
 
 ### 3. Deploy to the Pi
 

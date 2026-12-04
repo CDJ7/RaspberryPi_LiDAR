@@ -35,13 +35,18 @@ Original requirements: `docs/Claude_Code_Prompt_RPLIDAR_Lab5.md` and the course 
 dotnet build LidarAgv.sln                                  # must finish with 0 warnings
 dotnet run --project LidarPi -- --simulate                 # full Pi app on this laptop, fake LiDAR, API on :5000
 dotnet run --project LidarPi -- --check --simulate         # LiDAR self-test against the simulator
+dotnet run --project LidarPi -- --gpio-check --simulate    # LED / E-stop / motion-enable wiring test (real pins on the Pi)
 python3 tools/linux-viewer/lidar_viewer.py --host localhost # watch the simulator (password: changeme)
-./deploy.sh [--check|--run|--restart]                      # publish linux-arm64 and rsync to the Pi
+./deploy.sh [--check|--gpio-check|--run|--restart]                      # publish linux-arm64 and rsync to the Pi
 curl -u admin:changeme http://localhost:5000/api/status    # quick API check
 ```
 
 Default API login: `admin` / `changeme` (stored as a PBKDF2 hash in `data/config.json` when simulating,
 `/var/lib/lidar-agv/config.json` on the Pi; delete the file to reset).
+
+The Microsoft .NET 8 SDK lives in `~/.dotnet` (Ubuntu's `/usr/lib/dotnet` SDK lacks the
+WindowsDesktop targets LidarPC needs). Non-interactive shells don't read `~/.bashrc`, so prefix
+commands with `export DOTNET_ROOT=~/.dotnet PATH=~/.dotnet:$PATH`.
 
 ## Rules for changes
 
@@ -53,7 +58,10 @@ Default API login: `admin` / `changeme` (stored as a PBKDF2 hash in `data/config
   `GpioDevice` → `DigitalOutputPin` → `IndicatorLed`, `GpioDevice` → `EmergencyStopInput`.
   PC: `RestClientBase` → `LidarPiClient`. Keep these.
 - **Safety logic is fail-safe:** any unknown (no/stale scan, unreadable E-stop pin, exception) means STOP
-  and motion enable LOW. E-stop reset only when released AND reset via API. Never weaken this.
+  and motion enable LOW. Never weaken this.
+- **E-stop is a momentary NO push button** (user's decision, 2026-12-04): press = stop (motion LOW; LiDAR keeps
+  scanning so the LCD shows the live distance, `EStopStopsLidarMotor` false by user request), next press (>= 1 s later) = restart; starts stopped after boot. `LatchingNc` mode
+  (twist out AND API reset) is kept as the option for a real mushroom E-stop. See `WIRING.md`.
 - **WinForms Designer compatibility:** keep layout in `MainForm.Designer.cs` (plain assignments only);
   custom controls need a parameterless constructor and no timers/network in `DesignMode`.
 - The REST JSON contract is duplicated in `LidarPi/Api/ApiDtos.cs` and `LidarPC/Api/ApiDtos.cs`
@@ -65,9 +73,9 @@ Default API login: `admin` / `changeme` (stored as a PBKDF2 hash in `data/config
 
 1. ✅ Pi app in `--simulate` mode with the REST API
 2. ✅ PC GUI (WinForms) against the simulator
-3. ✅ Real RPLIDAR driver + `--check` (verified on the Pi: info/health OK; scan start-up fix pending user test)
-4. ⏳ GPIO LEDs, E-stop, motion enable + `WIRING.md`
-5. ⏳ LCD on real hardware
+3. ✅ Real RPLIDAR driver + `--check` (verified on the Pi: info, health and scanning)
+4. ✅ GPIO LEDs, E-stop push button (press = stop, press again = restart), motion enable + `WIRING.md` (verified on the Pi 2026-12-04)
+5. ✅ LCD on real hardware (I2C enabled with raspi-config, PCF8574 at 0x27; verified 2026-12-04)
 6. ⏳ systemd service, sudoers, `deploy.ps1`, `make-zip.ps1` (+ Linux equivalent), README bring-up guide,
    `REQUIREMENTS_MAP.md`, proposal "Description" text
 

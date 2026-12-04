@@ -22,6 +22,11 @@ namespace LidarPi.Safety;
 /// <param name="EStopTripCount">Trips since start.</param>
 /// <param name="LidarFault">True if the LiDAR data cannot be trusted (disconnected, stale, blinded).</param>
 /// <param name="FaultMessage">Human-readable fault description, or null.</param>
+/// <param name="SensorBlocked">
+/// True if the fault is "too few valid points": something is closer than the LiDAR's
+/// 0.15 m minimum range and hides most beams. Lets the LCD say "too close" instead of
+/// "fault", because to the operator that is what it is.
+/// </param>
 /// <param name="ScanAgeMs">Age of the newest scan in ms (null if none yet).</param>
 /// <param name="HardwareFaults">GPIO problems (LED/E-stop/motion pins), empty when all work.</param>
 /// <param name="ShuttingDown">True once POST /api/shutdown was accepted.</param>
@@ -39,6 +44,7 @@ public sealed record SafetyStatus(
     int EStopTripCount,
     bool LidarFault,
     string? FaultMessage,
+    bool SensorBlocked,
     double? ScanAgeMs,
     IReadOnlyList<string> HardwareFaults,
     bool ShuttingDown);
@@ -68,6 +74,7 @@ public sealed class SafetyMonitor : BackgroundService
     private readonly ConfigStore _config;
     private readonly LedController _leds;
     private readonly SafetyOptions _options;
+    private readonly LidarOptions _lidarOptions;   // for the minimum range in the "blocked" message
     private readonly ILogger<SafetyMonitor> _logger;
     private readonly ZoneClassifier _classifier = new();
     private readonly EmergencyStopInput _estopInput;
@@ -75,12 +82,16 @@ public sealed class SafetyMonitor : BackgroundService
     private volatile bool _shuttingDown;
     private string? _lastLoggedFault;     // so a fault is logged when it starts/changes, not 100x per second
     private SafetyZone _lastLoggedZone = SafetyZone.Stop;
+    private readonly bool _pushButton;    // true = a second press of the button restarts
 
     /// <summary>Latest safety state (read by the API and the LCD thread).</summary>
     public LatestValue<SafetyStatus> Status { get; } = new();
 
     /// <summary>The E-stop latch (POST /api/estop/reset calls <see cref="EmergencyStopLatch.TryReset"/>).</summary>
     public EmergencyStopLatch EStop { get; }
+
+    /// <summary>True if a HIGH pin means "pressed" (NC E-stop); false for the push button (pressed = LOW).</summary>
+    public bool EStopPressedIsHigh => _estopInput.PressedIsHigh;
 
     /// <summary>LED controller (POST /api/leds uses it).</summary>
     public LedController Leds => _leds;
@@ -93,11 +104,14 @@ public sealed class SafetyMonitor : BackgroundService
         _config = config;
         _leds = leds;
         _options = options.Value.Safety;
+        _lidarOptions = options.Value.Lidar;
         _logger = logger;
         GpioOptions pins = options.Value.Gpio;
-        _estopInput = new EmergencyStopInput(chip, pins.EStopPin, simulation, logger);
+        _estopInput = new EmergencyStopInput(chip, pins.EStopPin, pins.EStopButton, simulation, logger);
         _motionEnable = new DigitalOutputPin(chip, pins.MotionEnablePin, "motion enable", logger);
-        EStop = new EmergencyStopLatch(_options.EStopTripSamples, _options.EStopReleaseStableMs, _options.RequireResetAtStartup);
+        _pushButton = pins.EStopButton == EStopButtonType.PushButton;
+        EStop = new EmergencyStopLatch(_options.EStopTripSamples, _options.EStopReleaseStableMs, _options.RequireResetAtStartup,
+            toggleWithButton: _pushButton, minLatchMs: _options.EStopMinLatchMs);
     }
 
     /// <summary>
@@ -146,16 +160,38 @@ public sealed class SafetyMonitor : BackgroundService
 
         // 1) E-stop: raw read (fail-safe: unreadable = pressed) -> debounce -> latch.
         bool rawPressed = _estopInput.ReadPressed();
-        if (EStop.Sample(rawPressed, now))
-            _logger.LogWarning("E-STOP TRIPPED (trip #{Count}). Release the button and press Reset E-Stop in the GUI", EStop.TripCount);
+        switch (EStop.Sample(rawPressed, now))
+        {
+            case EStopEvent.Tripped when _pushButton:
+                _logger.LogWarning("E-STOP TRIPPED (trip #{Count}). Press the button again (or Reset E-Stop in the GUI) to restart", EStop.TripCount);
+                break;
+            case EStopEvent.Tripped:
+                _logger.LogWarning("E-STOP TRIPPED (trip #{Count}). Release the button and press Reset E-Stop in the GUI", EStop.TripCount);
+                break;
+            case EStopEvent.ResetByButton:
+                _logger.LogInformation("E-stop reset by the button: LiDAR restarting, motion enabled once scans are fresh");
+                break;
+            case EStopEvent.ResetIgnoredTooSoon:
+                _logger.LogInformation("E-stop press ignored: less than {Ms} ms after the trip (double-tap protection)", _options.EStopMinLatchMs);
+                break;
+        }
+
+        // While latched the LiDAR motor is held off too. No extra risk on restart: motion stays
+        // disabled below until the restarted sensor delivers fresh scans again.
+        if (_options.EStopStopsLidarMotor) _lidar.SetMotorHeld(EStop.Latched);
 
         // 2) Is the LiDAR data trustworthy?
         var (scan, age, _) = _lidar.Scans.GetWithAge();
         string? fault = null;
+        bool blocked = false;
         if (_shuttingDown) fault = "Shutting down";   // LiDAR is being stopped on purpose
         else if (scan is null) fault = "No LiDAR data yet" + LidarErrorSuffix();
         else if (age.TotalSeconds > _options.StaleTimeoutSeconds) fault = $"No LiDAR scan for {age.TotalSeconds:0.0} s" + LidarErrorSuffix();
-        else if (scan.Points.Count < _options.MinValidPoints) fault = $"Only {scan.Points.Count} valid LiDAR points (sensor blocked?)";
+        else if (scan.Points.Count < _options.MinValidPoints)
+        {
+            blocked = true;
+            fault = $"Sensor blocked: object closer than {_lidarOptions.MinRangeM:0.00} m (only {scan.Points.Count} valid points)";
+        }
 
         // 3) Zone (forced to STOP on a fault).
         SafetyZone zone;
@@ -189,7 +225,7 @@ public sealed class SafetyMonitor : BackgroundService
         Status.Publish(new SafetyStatus(
             now, zone, closest, bearing, motion,
             EStop.Latched, EStop.Pressed, EStop.RawPressed, EStop.LatchReason, EStop.LastTripUtc, EStop.TripCount,
-            fault is not null, fault,
+            fault is not null, fault, blocked,
             scan is null ? null : Math.Round(age.TotalMilliseconds),
             hardwareFaults, _shuttingDown));
 

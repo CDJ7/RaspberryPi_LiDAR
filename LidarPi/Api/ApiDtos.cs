@@ -7,6 +7,8 @@ namespace LidarPi.Api;
 // Data transfer objects of the REST API. They are kept separate from the internal types
 // so the JSON contract (mirrored in LidarPC/Api/ApiDtos.cs) stays stable while the
 // internals change. JSON uses camelCase property names and enums as strings.
+// Exceptions, like DetectedObject in ScanResponse: GET /api/room returns Lidar.RoomMap
+// (with RoomBox and RoomObject) directly, because those records were designed as plain data.
 
 /// <summary>Error body returned with every 4xx/5xx response: <c>{ "error": "..." }</c>.</summary>
 /// <param name="Error">Human-readable message for the GUI.</param>
@@ -41,8 +43,8 @@ public sealed record LcdRequest(string? Line1, string? Line2, int Seconds = 10);
 /// <summary>Response of GET /api/estop (the "observe an input" requirement).</summary>
 /// <param name="Pressed">Debounced button state: true = pressed or wire broken.</param>
 /// <param name="RawPressed">Instantaneous raw reading.</param>
-/// <param name="RawLevel">Raw pin level: "HIGH" (open contact = STOP) or "LOW" (closed contact = released).</param>
-/// <param name="Latched">True until released AND reset.</param>
+/// <param name="RawLevel">Raw pin level, "HIGH" or "LOW". Push button: LOW = pressed. Latching NC E-stop: HIGH = pressed or wire open.</param>
+/// <param name="Latched">True until reset (second button press, or released AND Reset E-Stop).</param>
 /// <param name="Reason">Why it is latched.</param>
 /// <param name="LastTripUtc">Time of the last trip.</param>
 /// <param name="TripCount">Trips since the service started.</param>

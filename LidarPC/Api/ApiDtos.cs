@@ -188,3 +188,37 @@ public sealed record LcdState(string Line1, string Line2, bool Connected, string
 /// <param name="ConfigPath">Config file on the Pi.</param>
 /// <param name="Simulate">Simulation mode.</param>
 public sealed record SystemResponse(SystemInfo System, LidarSystemInfo Lidar, LcdState Lcd, string Gpio, string ConfigPath, bool Simulate);
+
+/// <summary>Approximate room rectangle from GET /api/room.</summary>
+/// <param name="LengthM">Longer side.</param>
+/// <param name="WidthM">Shorter side.</param>
+/// <param name="AngleDeg">Rotation relative to the robot's forward axis.</param>
+/// <param name="Corners">Four [x, y] corners in drawing order.</param>
+public sealed record RoomBox(float LengthM, float WidthM, float AngleDeg, IReadOnlyList<float[]> Corners);
+
+/// <summary>Closest object in front of the learned walls.</summary>
+/// <param name="Id">Matching object ID in the same revolution.</param>
+/// <param name="DistanceM">Distance from the LiDAR.</param>
+/// <param name="BearingDeg">Bearing (0-360, counter-clockwise from forward).</param>
+/// <param name="X">Closest point, metres forward.</param>
+/// <param name="Y">Closest point, metres left.</param>
+/// <param name="WidthM">Approximate width.</param>
+/// <param name="WallBehindM">Gap to the wall behind it (null if no wall is learned there).</param>
+/// <param name="Outline">[x, y] points of the object.</param>
+public sealed record RoomObject(int Id, float DistanceM, float BearingDeg, float X, float Y, float WidthM,
+    float? WallBehindM, IReadOnlyList<float[]> Outline);
+
+/// <summary>Response of GET /api/room: learned walls plus what is in the room right now.</summary>
+/// <param name="ScanTimestampUtc">Revolution the objects come from.</param>
+/// <param name="Learning">Still in the first seconds after start/reset.</param>
+/// <param name="MappedPercent">Share of directions with a learned wall.</param>
+/// <param name="StableSeconds">How long something must stay still to count as wall.</param>
+/// <param name="WallSegments">Wall polylines of [x, y] points.</param>
+/// <param name="ObjectPoints">Current points in front of the walls.</param>
+/// <param name="UnknownPoints">Current points in directions not learned yet.</param>
+/// <param name="Box">Room rectangle, once enough is mapped.</param>
+/// <param name="Closest">Closest object in the room, if any.</param>
+/// <param name="ObjectCount">Objects in front of the walls.</param>
+public sealed record RoomMap(DateTime? ScanTimestampUtc, bool Learning, double MappedPercent, double StableSeconds,
+    IReadOnlyList<IReadOnlyList<float[]>> WallSegments, IReadOnlyList<float[]> ObjectPoints, IReadOnlyList<float[]> UnknownPoints,
+    RoomBox? Box, RoomObject? Closest, int ObjectCount);

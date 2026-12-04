@@ -29,6 +29,9 @@ from tkinter import messagebox, ttk
 
 # Zone colours, identical to LidarPC/Controls/ZoneColors.cs so both GUIs look the same.
 ZONE_COLORS = {"Clear": "#2ea043", "Caution": "#e6b400", "Stop": "#d72626"}
+# Room map colours, identical to LidarPC/Controls/RoomMapControl.cs.
+ROOM_FLOOR, ROOM_WALL, ROOM_BOX = "#1e2833", "#d0d7de", "#58a6ff"
+ROOM_OBJECT, ROOM_UNKNOWN, ROOM_CLOSEST = "#ff9f43", "#6e7681", "#00e5ff"
 
 
 class ApiError(Exception):
@@ -89,15 +92,17 @@ class Viewer(tk.Tk):
     """Main window: login bar, zone banner, live plot, object list and a few commands."""
 
     POLL_PERIOD_S = 0.1     # ~10 Hz like the WinForms GUI
+    ROOM_EVERY_N_POLLS = 5  # room map at ~2 Hz: walls change slowly, no need to fetch it at 10 Hz
     DRAW_PERIOD_MS = 100
 
     def __init__(self, args: argparse.Namespace):
         super().__init__()
         self.title("LiDAR AGV viewer (Linux dev tool)")
-        self.geometry("1100x760")
+        self.geometry("1500x800")
         self.client: PiClient | None = None
         self.latest: dict | None = None        # newest /api/scan result, written by the poll thread
         self.latest_error: str | None = None
+        self.latest_room: dict | None = None   # newest /api/room result
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.view_range = 3.0                   # metres from the centre to the nearest edge (zoom)
@@ -150,9 +155,15 @@ class Viewer(tk.Tk):
                         command=self._send_sim).pack(anchor="w")
         ttk.Checkbutton(self.sim_frame, text="LiDAR unplugged", variable=self.sim_unplug,
                         command=self._send_sim).pack(anchor="w")
+        ttk.Button(side, text="Clear room map (re-learn walls)", command=self._reset_room).pack(fill=tk.X, pady=(6, 0))
 
-        self.canvas = tk.Canvas(self, bg="#16181c", highlightthickness=0)
-        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        # Live scan on the left, learned room map on the right; drag the sash to resize.
+        views = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
+        views.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.canvas = tk.Canvas(views, bg="#16181c", highlightthickness=0)
+        self.room_canvas = tk.Canvas(views, bg="#16181c", highlightthickness=0)
+        views.add(self.canvas, weight=1)
+        views.add(self.room_canvas, weight=1)
         # Mouse wheel zoom: <MouseWheel> on Windows/macOS, Button-4/5 on X11 (Linux).
         self.canvas.bind("<MouseWheel>", lambda e: self._zoom(e.delta > 0))
         self.canvas.bind("<Button-4>", lambda e: self._zoom(True))
@@ -186,6 +197,7 @@ class Viewer(tk.Tk):
         self.client = None
         with self.lock:
             self.latest = None
+            self.latest_room = None
         self.sim_frame.pack_forget()
         self.connect_btn.config(text="Connect")
         self.conn_label.config(text="● Not connected", fg="gray")
@@ -195,12 +207,17 @@ class Viewer(tk.Tk):
 
     def _poll_loop(self, client: PiClient) -> None:
         """Background thread: fetch /api/scan ~10x per second; Tk widgets are only touched in _redraw."""
+        polls = 0
         while not self.stop_event.is_set():
             t0 = time.monotonic()
             try:
                 scan = client.get("api/scan")
+                room = client.get("api/room") if polls % self.ROOM_EVERY_N_POLLS == 0 else None
+                polls += 1
                 with self.lock:
                     self.latest, self.latest_error = scan, None
+                    if room is not None:
+                        self.latest_room = room
             except ApiError as e:
                 with self.lock:
                     self.latest, self.latest_error = None, str(e)
@@ -218,6 +235,14 @@ class Viewer(tk.Tk):
             self._set_status(str(e), error=True)
             messagebox.showwarning("Reset E-Stop", str(e))
 
+    def _reset_room(self) -> None:
+        if self.client is None:
+            return
+        try:
+            self._set_status(self.client.post("api/room/reset").get("message", "OK"))
+        except ApiError as e:
+            self._set_status(f"Room map: {e}", error=True)
+
     def _send_sim(self) -> None:
         if self.client is None:
             return
@@ -232,7 +257,7 @@ class Viewer(tk.Tk):
     # ------------------------------------------------------------------ drawing
     def _redraw(self) -> None:
         with self.lock:
-            scan, error = self.latest, self.latest_error
+            scan, error, room = self.latest, self.latest_error, self.latest_room
         if self.client is not None:
             if scan is not None:
                 self._update_banner(scan["status"])
@@ -243,6 +268,7 @@ class Viewer(tk.Tk):
                 if "password" in error.lower() or "unauthorized" in error.lower():
                     self._disconnect("The Pi rejected the password.")
         self._draw_plot(scan)
+        self._draw_room(room if scan is not None else None)
         self.after(self.DRAW_PERIOD_MS, self._redraw)
 
     def _update_banner(self, s: dict) -> None:
@@ -331,6 +357,83 @@ class Viewer(tk.Tk):
         c.create_text(6, 26, anchor="nw", fill="silver",
                       text=f"{len(scan['points'])} points   {len(scan['objects'])} objects   {scan['scanRateHz']:.1f} Hz\n"
                            f"sector: {scan['sectorMode']}   view ±{self.view_range:.1f} m (mouse wheel = zoom)")
+
+    def _draw_room(self, room: dict | None) -> None:
+        """Learned room outline, fitted to the window. Same orientation as the live view (forward UP, left LEFT)."""
+        c = self.room_canvas
+        c.delete("all")
+        w, h = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
+        if room is None:
+            c.create_text(w / 2, h / 2, text="Room map\n(not connected)" if self.client is None else "Waiting for room map...",
+                          fill="gray", justify="center")
+            return
+
+        walls = [p for seg in room["wallSegments"] for p in seg]
+        everything = walls + room["objectPoints"] + room["unknownPoints"] + [[0.0, 0.0]]
+        xs, ys = [p[0] for p in everything], [p[1] for p in everything]
+        x0, x1, y0, y1 = min(xs) - 0.3, max(xs) + 0.3, min(ys) - 0.3, max(ys) + 0.3
+        top = 44                                                  # room for the caption
+        scale = min((w - 24) / max(y1 - y0, 1.0), (h - top - 30) / max(x1 - x0, 1.0))
+        ox = 12 + ((w - 24) - (y1 - y0) * scale) / 2              # centre the room in the canvas
+        oy = top + ((h - top - 30) - (x1 - x0) * scale) / 2
+
+        def to_screen(x: float, y: float) -> tuple[float, float]:
+            return ox + (y1 - y) * scale, oy + (x1 - x) * scale
+
+        # 1 m grid aligned to the LiDAR, so squares can be counted to read sizes.
+        for gx in range(math.floor(x0), math.ceil(x1) + 1):
+            c.create_line(*to_screen(gx, y0), *to_screen(gx, y1), fill="#262b33")
+        for gy in range(math.floor(y0), math.ceil(y1) + 1):
+            c.create_line(*to_screen(x0, gy), *to_screen(x1, gy), fill="#262b33")
+
+        if len(walls) >= 3:
+            c.create_polygon(*[v for p in walls for v in to_screen(*p)], fill=ROOM_FLOOR, outline="")
+        for seg in room["wallSegments"]:
+            if len(seg) >= 2:
+                c.create_line(*[v for p in seg for v in to_screen(*p)], fill=ROOM_WALL, width=3, capstyle=tk.ROUND)
+        box = room.get("box")
+        if box:
+            corners = [v for p in box["corners"] + box["corners"][:1] for v in to_screen(*p)]
+            c.create_line(*corners, fill=ROOM_BOX, dash=(6, 4))
+
+        for colour, pts in ((ROOM_UNKNOWN, room["unknownPoints"]), (ROOM_OBJECT, room["objectPoints"])):
+            for p in pts:
+                px, py = to_screen(*p)
+                c.create_oval(px - 2.5, py - 2.5, px + 2.5, py + 2.5, fill=colour, outline="")
+
+        # The LiDAR itself, with its forward direction.
+        lx, ly = to_screen(0, 0)
+        c.create_oval(lx - 7, ly - 7, lx + 7, ly + 7, outline="deepskyblue", width=2)
+        c.create_line(lx, ly, *to_screen(0.45, 0), fill="deepskyblue", width=2, arrow=tk.LAST)
+
+        closest = room.get("closest")
+        if closest:
+            outline = [v for p in closest["outline"] for v in to_screen(*p)]
+            if len(outline) >= 4:
+                c.create_line(*outline, fill=ROOM_CLOSEST, width=4, capstyle=tk.ROUND)
+            px, py = to_screen(closest["x"], closest["y"])
+            c.create_line(lx, ly, px, py, fill=ROOM_CLOSEST, dash=(4, 4))
+            c.create_oval(px - 9, py - 9, px + 9, py + 9, outline=ROOM_CLOSEST, width=2)
+            label = f"{closest['distanceM']:.2f} m @ {round(closest['bearingDeg']) % 360:03d}°"
+            if closest.get("wallBehindM") is not None:
+                label += f"\n{closest['wallBehindM']:.2f} m in front of the wall"
+            c.create_text(px + 12, py - 4, text=label, fill="white", anchor="w")
+
+        if room["learning"]:
+            caption = f"ROOM MAP - learning... keep the LiDAR still ({room['stableSeconds']:g} s)"
+        else:
+            caption = f"ROOM MAP - {room['mappedPercent']:.0f}% of directions mapped"
+            if box:
+                caption += f"   room ≈ {box['lengthM']:.1f} × {box['widthM']:.1f} m"
+        detail = (f"walls = anything still for {room['stableSeconds']:g} s   "
+                  f"objects in room: {room['objectCount']}")
+        if closest:
+            detail += f"   closest: {closest['distanceM']:.2f} m"
+        c.create_text(8, 6, anchor="nw", fill="white", font=("TkDefaultFont", 11, "bold"), text=caption)
+        c.create_text(8, 26, anchor="nw", fill="silver", text=detail)
+        # 1 m scale bar, bottom left.
+        c.create_line(12, h - 12, 12 + scale, h - 12, fill="silver", width=2)
+        c.create_text(16 + scale, h - 12, anchor="w", fill="silver", text="1 m")
 
     # ------------------------------------------------------------------ helpers
     def _set_banner(self, title: str, details: str, back: str, fore: str) -> None:
