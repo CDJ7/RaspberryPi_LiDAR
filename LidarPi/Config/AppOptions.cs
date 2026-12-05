@@ -46,6 +46,9 @@ public sealed class AppOptions
 
     /// <summary>Settings for the <c>--simulate</c> fake LiDAR.</summary>
     public SimulationOptions Simulation { get; set; } = new();
+
+    /// <summary>Room-map learning settings (display only, see <see cref="Lidar.RoomMapper"/>).</summary>
+    public RoomMapOptions RoomMap { get; set; } = new();
 }
 
 /// <summary>RPLIDAR A1M8 connection and filter settings (from <c>agv.lidar</c> in config.yaml).</summary>
@@ -115,6 +118,21 @@ public sealed class SafetyOptions
     public int EStopReleaseStableMs { get; set; } = 50;
 
     /// <summary>
+    /// Push-button mode only: a press sooner than this after the trip does NOT restart.
+    /// WHY: a nervous double-tap on a stop button must never undo the stop it just made.
+    /// </summary>
+    public int EStopMinLatchMs { get; set; } = 1000;
+
+    /// <summary>
+    /// True = while the E-stop is latched the LiDAR's scan motor is switched off too, and it
+    /// spins up again after the reset (motion stays disabled until fresh scans arrive).
+    /// Default false: the LiDAR keeps scanning during an E-stop so the LCD and GUI still show
+    /// the live distance to the nearest object, which is what the operator wants to see
+    /// while deciding whether it is safe to restart.
+    /// </summary>
+    public bool EStopStopsLidarMotor { get; set; }
+
+    /// <summary>
     /// If true the E-stop starts latched after every boot, so a power cut followed by
     /// power-up can never enable motion by itself (restart prevention).
     /// </summary>
@@ -125,6 +143,22 @@ public sealed class SafetyOptions
 
     /// <summary>Half period of the flashing red LED during an E-stop.</summary>
     public int FlashHalfPeriodMs { get; set; } = 250;
+}
+
+/// <summary>Which kind of button is wired to the E-stop input (see WIRING.md).</summary>
+public enum EStopButtonType
+{
+    /// <summary>
+    /// Momentary normally-open push button between the GPIO and GND (pull-up on):
+    /// pressed = LOW. One press stops, the next press restarts.
+    /// </summary>
+    PushButton,
+
+    /// <summary>
+    /// Latching mushroom E-stop, normally-closed contact to GND: released = LOW, pressed or
+    /// broken wire = HIGH. Reset by twisting it out AND pressing Reset in the GUI.
+    /// </summary>
+    LatchingNc,
 }
 
 /// <summary>GPIO pin assignment. All numbers are BCM (GPIOxx), not physical header pins.</summary>
@@ -145,8 +179,14 @@ public sealed class GpioOptions
     /// <summary>Red LED (STOP / E-stop / fault). GPIO13 = physical pin 33.</summary>
     public int RedLedPin { get; set; } = 13;
 
-    /// <summary>E-stop input, NC contact to GND with internal pull-up. GPIO26 = physical pin 37.</summary>
+    /// <summary>E-stop input, button to GND with internal pull-up. GPIO26 = physical pin 37.</summary>
     public int EStopPin { get; set; } = 26;
+
+    /// <summary>
+    /// Button type on <see cref="EStopPin"/>. Decides which level means "pressed" and whether
+    /// a second press restarts (<see cref="EStopButtonType.PushButton"/>, the fitted button).
+    /// </summary>
+    public EStopButtonType EStopButton { get; set; } = EStopButtonType.PushButton;
 
     /// <summary>Motion-enable output (HIGH = motion allowed). GPIO21 = physical pin 40.</summary>
     public int MotionEnablePin { get; set; } = 21;
@@ -173,4 +213,48 @@ public sealed class SimulationOptions
 
     /// <summary>Beams per revolution.</summary>
     public int Beams { get; set; } = 360;
+}
+
+/// <summary>
+/// Settings of the room map (GET /api/room). They only change the picture in the GUI,
+/// never the safety decision, so they live with the installation settings, not the API config.
+/// </summary>
+public sealed class RoomMapOptions
+{
+    /// <summary>
+    /// How long a direction must keep returning the same range before it counts as wall.
+    /// Long enough that a person standing still for a moment is not mistaken for furniture.
+    /// </summary>
+    public double StableSeconds { get; set; } = 8.0;
+
+    /// <summary>Fixed part of the "same surface" tolerance: covers the A1's noise of a few centimetres.</summary>
+    public double ToleranceM { get; set; } = 0.06;
+
+    /// <summary>Range-proportional part of the tolerance (A1M8 accuracy is about 1-2 % of the range).</summary>
+    public double ToleranceFraction { get; set; } = 0.03;
+
+    /// <summary>
+    /// Minimum agreeing readings before a wall is accepted. WHY: at the A1's ~6 Hz a direction
+    /// can go several revolutions without a return; this stops two lucky readings 8 s apart from counting.
+    /// </summary>
+    public int MinHits { get; set; } = 4;
+
+    /// <summary>A learned wall is forgotten after this long without any return in its direction (e.g. a door opened).</summary>
+    public double ForgetSeconds { get; set; } = 30.0;
+
+    /// <summary>Neighbouring wall points further apart than this are not joined by a line (doorways, corners of furniture).</summary>
+    public double SegmentBreakM { get; set; } = 0.35;
+
+    /// <summary>
+    /// Largest gap (degrees of unknown directions) drawn straight across when the walls on both
+    /// sides line up. The A1 gets no echo from glass or black surfaces, which leaves holes in a
+    /// wall; larger gaps stay open so the map never invents a wall that is not there.
+    /// </summary>
+    public int MaxBridgeDeg { get; set; } = 20;
+
+    /// <summary>How far (metres) the far side of a gap may be from the extended wall line and still count as the same wall.</summary>
+    public double BridgeToleranceM { get; set; } = 0.15;
+
+    /// <summary>Share of directions (percent) that must be mapped before the room rectangle is estimated.</summary>
+    public int MinMappedPercentForBox { get; set; } = 40;
 }

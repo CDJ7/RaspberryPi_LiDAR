@@ -25,9 +25,17 @@ public partial class MainForm : Form
 {
     private const double SelectionTrackingRadiusM = 0.4;
 
+    /// <summary>
+    /// The room map is fetched on every Nth scan poll (~2 Hz). WHY not 10 Hz: the walls change
+    /// over seconds, and the map JSON is larger than a scan, so this keeps the network light.
+    /// </summary>
+    private const int RoomEveryNPolls = 5;
+
     private LidarPiClient? _client;
     private CancellationTokenSource _pollCancel = new();
     private bool _pollInFlight;                // skip timer ticks while a request is running
+    private bool _roomInFlight;                // same, for the slower room-map request
+    private int _pollCount;                    // counts scan polls to schedule the room map
     private int _consecutiveFailures;
     private bool _simulate;                    // the connected Pi app runs with --simulate
     private bool _suppressSimEvents;           // set while code (not the user) changes the sim check boxes
@@ -121,6 +129,7 @@ public partial class MainForm : Form
             ShowSystem(system);
             grpSim.Visible = _simulate;
             tabControls.Enabled = true;
+            btnResetRoom.Enabled = true;
             btnConnect.Text = "Disconnect";
             SetConnectionLabel($"● Connected to {system.System.Hostname}{(_simulate ? " (SIMULATOR)" : "")}", Color.ForestGreen);
             ShowStatus($"Connected to {baseAddress.Authority}.");
@@ -154,8 +163,10 @@ public partial class MainForm : Form
         DisposeClient();
         _lastScan = null;
         plot.Scan = null;
+        roomMap.Room = null;
         objectList.Clear();
         tabControls.Enabled = false;
+        btnResetRoom.Enabled = false;
         btnResetEstop.Enabled = false;
         btnConnect.Text = "Connect";
         SetConnectionLabel("● Not connected", Color.Gray);
@@ -184,6 +195,7 @@ public partial class MainForm : Form
             ScanResponse scan = await client.GetScanAsync(_pollCancel.Token);
             if (client != _client) return;   // disconnected while the request was running
             OnScanReceived(scan);
+            if (_pollCount++ % RoomEveryNPolls == 0) _ = PollRoomAsync(client);
         }
         catch (ApiException ex)
         {
@@ -196,6 +208,33 @@ public partial class MainForm : Form
         finally
         {
             _pollInFlight = false;
+        }
+    }
+
+    /// <summary>
+    /// Fetches the room map without blocking the scan polling. Failures are ignored here:
+    /// the scan poll already reports a lost connection, and the map is display-only.
+    /// </summary>
+    private async Task PollRoomAsync(LidarPiClient client)
+    {
+        if (_roomInFlight) return;
+        _roomInFlight = true;
+        try
+        {
+            RoomMap room = await client.GetRoomAsync(_pollCancel.Token);
+            if (client == _client) roomMap.Room = room;
+        }
+        catch (ApiException)
+        {
+            // Reported by the scan poll; keep showing the last map.
+        }
+        catch (OperationCanceledException)
+        {
+            // Disconnect pressed.
+        }
+        finally
+        {
+            _roomInFlight = false;
         }
     }
 
@@ -372,6 +411,13 @@ public partial class MainForm : Form
             if (button is not null) button.Enabled = true;
         }
     }
+
+    /// <summary>
+    /// Clear room map: the Pi forgets the learned walls and learns them again. Needed after the
+    /// robot (and so the LiDAR) has been moved, because the map assumes the sensor stands still.
+    /// </summary>
+    private async void btnResetRoom_Click(object? sender, EventArgs e) =>
+        await RunCommandAsync("Clear room map", c => c.ResetRoomAsync(), btnResetRoom);
 
     /// <summary>POST /api/estop/reset. The Pi refuses it (409) while the button is still pressed.</summary>
     private async void btnResetEstop_Click(object? sender, EventArgs e) =>

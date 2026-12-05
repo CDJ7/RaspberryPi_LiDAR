@@ -35,8 +35,14 @@ public sealed class LidarService : BackgroundService
     private readonly LidarOptions _options;
     private readonly ILogger<LidarService> _logger;
     private readonly CancellationTokenSource _stopMotor = new();   // set by shutdown: stop and do not reconnect
+    private readonly object _holdLock = new();
+    private CancellationTokenSource _hold = new();   // cancelled while the E-stop holds the motor off
+    private volatile bool _held;
     private Thread? _thread;
     private volatile LidarStatus _status;
+
+    /// <summary>Shown as the LiDAR error while the motor is held off, so the fault text explains the missing scans.</summary>
+    private const string HeldMessage = "motor stopped by E-stop";
 
     /// <summary>Newest processed revolution. The safety loop and GET /api/scan read from here.</summary>
     public LatestValue<ProcessedScan> Scans { get; } = new();
@@ -65,6 +71,40 @@ public sealed class LidarService : BackgroundService
             _device.Close();   // reader is stuck in a read: close from here as a last resort
     }
 
+    /// <summary>True while <see cref="SetMotorHeld"/> keeps the scan motor off.</summary>
+    public bool MotorHeld => _held;
+
+    /// <summary>
+    /// Holds the scan motor off (true) or lets it run again (false). Called every safety-loop
+    /// tick with the E-stop latch state, so it returns at once when nothing changes.
+    /// </summary>
+    /// <remarks>
+    /// WHY a cancellation token and not just a flag: the reader can be blocked in the 2 s motor
+    /// spin-up wait or a serial read; cancelling ends those at once, and the reader's normal
+    /// <c>finally</c> then closes the device, which stops scanning and the motor.
+    /// </remarks>
+    public void SetMotorHeld(bool held)
+    {
+        if (held == _held) return;
+        lock (_holdLock)
+        {
+            if (held == _held) return;
+            _held = held;
+            if (held)
+            {
+                _hold.Cancel();
+                _logger.LogInformation("LiDAR motor held off by the E-stop");
+            }
+            else
+            {
+                // Not disposed: the reader may still hold a token linked to it. It owns no timer
+                // or handle that was ever requested, so leaving it to the GC leaks nothing.
+                _hold = new CancellationTokenSource();
+                _logger.LogInformation("LiDAR motor released by the E-stop reset: spinning up");
+            }
+        }
+    }
+
     /// <inheritdoc/>
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -88,6 +128,19 @@ public sealed class LidarService : BackgroundService
         int errors = 0;
         while (!token.IsCancellationRequested)
         {
+            if (_held)
+            {
+                // E-stop latched: stay disconnected (motor off) and check again shortly.
+                _status = _status with { Connected = false, ScanRateHz = 0, LastError = HeldMessage };
+                token.WaitHandle.WaitOne(100);
+                continue;
+            }
+
+            CancellationToken holdToken;
+            lock (_holdLock) holdToken = _hold.Token;
+            using var session = CancellationTokenSource.CreateLinkedTokenSource(token, holdToken);
+            if (_status.LastError == HeldMessage)
+                _status = _status with { LastError = "motor spinning up after E-stop reset" };
             try
             {
                 _device.Open();
@@ -95,9 +148,9 @@ public sealed class LidarService : BackgroundService
                 _logger.LogInformation("LiDAR connected ({Device}), scanning", _device.Description);
                 double rate = 0;
                 long last = Stopwatch.GetTimestamp();
-                foreach (IReadOnlyList<RawMeasurement> raw in _device.ScanRevolutions(token))
+                foreach (IReadOnlyList<RawMeasurement> raw in _device.ScanRevolutions(session.Token))
                 {
-                    if (token.IsCancellationRequested) break;
+                    if (session.IsCancellationRequested) break;
                     long now = Stopwatch.GetTimestamp();
                     double dt = Math.Max(Stopwatch.GetElapsedTime(last, now).TotalSeconds, 1e-3);
                     last = now;
@@ -107,6 +160,10 @@ public sealed class LidarService : BackgroundService
                     Scans.Publish(ScanProcessor.Process(raw, _config.Current, _options));
                     _status = _status with { ScanRateHz = Math.Round(rate, 2) };
                 }
+            }
+            catch (Exception) when (holdToken.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                // Stopped on purpose by the E-stop in the middle of a read: not a LiDAR failure.
             }
             catch (Exception ex)   // ANY failure (unplugged, timeout, bad data, bug) -> reconnect, never kill the thread
             {
@@ -119,6 +176,7 @@ public sealed class LidarService : BackgroundService
                 _device.Close();
                 _status = _status with { Connected = false, ScanRateHz = 0 };
             }
+            if (_held) continue;   // E-stop: go straight to the hold state, no reconnect delay
             token.WaitHandle.WaitOne(TimeSpan.FromSeconds(_options.ReconnectSeconds));
         }
         // Replace any old error so the fault text explains why data stopped.

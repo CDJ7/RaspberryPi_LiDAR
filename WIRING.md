@@ -1,161 +1,156 @@
-# Wiring guide — LiDAR AGV Safety Monitor (Raspberry Pi 5)
+# Wiring — LiDAR AGV Safety Monitor (Raspberry Pi 5)
 
-> ⚠️ **Before you start**
-> - **Pi GPIO pins are 3.3 V only.** Never connect 5 V to a GPIO pin; it can destroy the pin or the chip.
-> - **Wire with the Pi powered off** (`sudo shutdown -h now`, then unplug USB-C).
-> - **The E-stop in this project is a software stop.** It switches the motion-enable *signal*, but it is
->   **not** a substitute for a hardwired E-stop that cuts motor power. On a real AGV the button's second NC
->   contact must drop a safety relay/contactor in the motor supply (see the senior-design `WIRING.md`).
->   Releasing the button never restarts anything by itself: an explicit **Reset E-Stop** from the GUI is required.
+> **Pi GPIO is 3.3 V only.** Never connect 5 V (or anything from the motor supply) to a GPIO pin.
+> A single 5 V signal on a GPIO can destroy the RP1 I/O chip.
 
-All pin numbers are configurable in `LidarPi/appsettings.json` (`LidarAgv:Gpio`). "GPIOxx" is the BCM
-number used by the software; "pin" is the physical position on the 40-pin header.
+All pin numbers in the software are **BCM** (GPIOxx). The physical header pin is given next to
+each one. The BCM numbers can be changed in `appsettings.json` → `LidarAgv:Gpio` without
+recompiling.
 
-## 1. Pin map
+## Pin map
 
-| Function | GPIO (BCM) | Physical pin | Direction | Connects to |
+| Function | BCM | Physical pin | Direction | Nearest GND pin |
 |---|---|---|---|---|
-| Green LED (CLEAR) | **GPIO5** | **29** | output | 330 Ω → green LED → GND |
-| Yellow LED (CAUTION) | **GPIO6** | **31** | output | 330 Ω → yellow LED → GND |
-| Red LED (STOP / E-stop / fault) | **GPIO13** | **33** | output | 330 Ω → red LED → GND |
-| E-stop input | **GPIO26** | **37** | input, internal pull-up | E-stop **NC** contact → GND (pin 39) |
-| Motion enable | **GPIO21** | **40** | output | indicator LED and/or relay/motor-controller enable input |
-| I2C SDA (LCD) | GPIO2 | 3 | I2C | level shifter LV1 |
-| I2C SCL (LCD) | GPIO3 | 5 | I2C | level shifter LV2 |
-| 3.3 V | — | 1 (and 17) | power | level shifter LV |
-| 5 V | — | 2 and 4 | power | LCD backpack VCC, level shifter HV |
-| GND | — | 6, 9, 14, 20, 25, 30, 34, 39 | ground | everything |
-| RPLIDAR A1M8 | — | USB port | USB | CP2102 adapter board (micro-USB **data** cable) |
+| Green LED (CLEAR) | GPIO5 | 29 | output | 30 |
+| Yellow LED (CAUTION) | GPIO6 | 31 | output | 30 / 34 |
+| Red LED (STOP / fault / E-stop flashing) | GPIO13 | 33 | output | 34 |
+| E-stop push button (to GND) | GPIO26 | 37 | input, internal pull-up | 39 |
+| Motion enable (HIGH = motion allowed) | GPIO21 | 40 | output | 39 |
+| LCD I2C SDA (stage 5) | GPIO2 | 3 | I2C bus 1 | 6 |
+| LCD I2C SCL (stage 5) | GPIO3 | 5 | I2C bus 1 | 6 |
+| 3.3 V supply (level shifter LV side) | – | 1 or 17 | power | – |
+| 5 V supply (LCD backpack, level shifter HV side) | – | 2 or 4 | power | – |
 
-The chosen pins avoid I2C (GPIO2/3), the UART (GPIO14/15) and SPI, so all of those stay available.
+GND pins on the header: 6, 9, 14, 20, 25, 30, 34, 39.
 
-### Header layout (only the pins used here)
-
-```
-                     3.3V  (1) (2)  5V  ───────── LCD backpack VCC / level-shifter HV
-  level-shifter LV1 ─ SDA  (3) (4)  5V
-  level-shifter LV2 ─ SCL  (5) (6)  GND ───────── common ground rail
-                            ...
-        green LED ─ GPIO5  (29) (30) GND ──────── LED cathodes
-       yellow LED ─ GPIO6  (31) (32)
-          red LED ─ GPIO13 (33) (34) GND
-                           (35) (36)
-     E-stop (NC) ─ GPIO26  (37) (38)
-     E-stop (NC) ─    GND  (39) (40) GPIO21 ───── motion enable
-```
-
-Pin 1 is the corner pin nearest the SD-card slot; odd numbers are on the inner row, even numbers on the edge.
-
-**Tip:** run a breadboard with three rails: **3.3 V** from pin 1, **5 V** from pin 2, **GND** from pin 6.
-The Pi has only two 5 V pins, so share them through the rail rather than stacking jumpers.
-
-## 2. LEDs
+Why these pins: none of them is used by I2C bus 1 (GPIO2/3), the UART (GPIO14/15) or SPI0
+(GPIO7–11). GPIO21 and GPIO26 have a **pull-down at power-on**, so motion enable reads LOW
+while the Pi boots, before the program has started.
 
 ```
-GPIO5 (pin 29) ──[ 330 Ω ]──▶|── GND        (same for GPIO6/pin 31 and GPIO13/pin 33)
-                         anode  cathode
-                       (long leg) (short leg, flat side)
+                 Pi 5 header (pin 1 top-left, seen from above, USB ports at the bottom)
+                 3V3  (1) (2)  5V
+     LCD SDA  GPIO2   (3) (4)  5V
+     LCD SCL  GPIO3   (5) (6)  GND
+                       ...
+   green LED  GPIO5  (29) (30) GND
+  yellow LED  GPIO6  (31) (32)
+     red LED  GPIO13 (33) (34) GND
+                      (35) (36)
+      E-stop  GPIO26 (37) (38)
+                 GND (39) (40) GPIO21  motion enable
 ```
 
-- **Resistor:** 220–330 Ω. With 330 Ω and a typical 2 V LED: (3.3 V − 2.0 V) / 330 Ω ≈ **4 mA**, plenty
-  bright and well under what a GPIO should supply (keep each pin below ~8 mA).
-- An LED that never lights is almost always **backwards**: swap its legs.
-- What the software does (auto mode): CLEAR = green, CAUTION = yellow, STOP = red, LiDAR fault = red,
-  **E-stop = red flashing**. LED test mode (GUI → LEDs tab) sets them by hand for a limited time.
+## LEDs
 
-## 3. Emergency-stop button (fail-safe input)
+Each LED: **GPIO → 330 Ω → LED anode (long leg) → LED cathode (flat side) → GND.** HIGH = lit.
 
-Use the button's **NC (normally closed)** contact. On most contact blocks it is marked **NC**, **1-2**
-or **11-12** (NO is 3-4 / 13-14). Check with a multimeter: the NC contact **beeps when the button is
-released** and opens when pressed.
+Resistor value for 3.3 V logic: I = (3.3 V − V<sub>f</sub>) / R. With a red LED
+(V<sub>f</sub> ≈ 2.0 V) and 330 Ω that is ≈ 4 mA; green/yellow (V<sub>f</sub> ≈ 2.1–2.2 V)
+give ≈ 3.5 mA. That is bright enough for an indicator and well inside the Pi's per-pin limit.
+220 Ω (≈ 6 mA) is also fine; do not go below 150 Ω.
+
+GPIO5 and GPIO6 have a weak **pull-up at power-on**, so the green and yellow LEDs may glow very
+faintly while the Pi boots. That is normal; it stops as soon as the program opens the pins.
+
+## E-stop button
+
+The fitted button is a **momentary normally-open (NO) push button** between GPIO26 and GND
+(`"EStopButton": "PushButton"` in `appsettings.json`). The program turns on the Pi's internal
+pull-up.
 
 ```
-GPIO26 (pin 37) ───────┐
-   (internal pull-up    ─┴─  NC contact (closed when released)
-    to 3.3 V enabled     ─┬─
-    by the software)     │
-GND (pin 39) ───────────┘
+  GPIO26 (pin 37) ──────┐
+                        │  push button (closed only while held down)
+  GND    (pin 39) ──────┘
 ```
 
-| Button | Contact | Pin level | Software reads |
+| Button / wire | Contact | GPIO26 reads | Software sees |
 |---|---|---|---|
-| Released | closed | LOW (pulled to GND) | OK |
-| Pressed | open | HIGH (pull-up) | **STOP** |
-| Wire broken / unplugged | open | HIGH | **STOP** (fail-safe) |
-| GPIO cannot be read | — | — | **STOP** (fail-safe) |
+| Not pressed | open | HIGH (pull-up) | released |
+| Pressed | closed | LOW (pulled to GND) | **press** |
+| Pin cannot be read (GPIO error) | – | – | **STOP** (treated as held down) |
 
-- **No external resistor is needed**: the Pi's internal pull-up (~50 kΩ) is enabled in software.
-  For long cables in an electrically noisy place, add an external **4.7–10 kΩ pull-up to 3.3 V** and a
-  **100 nF** capacitor from the pin to GND.
-- **Never** wire the button to 5 V.
-- Latching behaviour (software): press → latched immediately (20 ms debounce), red flashing, motion
-  enable LOW, LCD shows `!! E-STOP !!`. The latch clears only when the button is **released** (stable for
-  50 ms) **and** Reset E-Stop is pressed in the GUI. The E-stop is also latched at every boot, so a power
-  cut can never re-enable motion by itself.
+**Press to stop, press again to restart:**
 
-## 4. Motion-enable output
+- A press latches the stop: motion enable LOW, red LED flashing, LCD shows the live distance
+  on line 1 and `!! E-STOP !!` on line 2. The LiDAR keeps scanning so the distance stays
+  live. Letting go of the button changes nothing.
+- The next separate press clears it: motion enable goes HIGH again if the path is clear.
+- Optional: `"EStopStopsLidarMotor": true` also switches the LiDAR motor off during the stop
+  (it spins up again on restart, about 3 s, and the LCD shows `--.--m` meanwhile).
+- A second press within 1 s of the stop is ignored (`EStopMinLatchMs`), so a double-tap
+  cannot undo the stop. Holding the button down keeps it stopped.
+- *Reset E-Stop* in the GUI (`POST /api/estop/reset`) also restarts; it is refused while the
+  button is held down.
+- After every boot the program starts **stopped**: press the button once to start. A button
+  that is stuck down or unreadable at power-up can never start the machine, because only a
+  real press after a release counts.
 
-GPIO21 (pin 40) is **HIGH (3.3 V) only** when the zone is not STOP, the E-stop is not latched, there is no
-LiDAR fault and no shutdown is in progress. It is the signal a future motor controller or relay would use.
+> **Limitation of a push button:** a broken wire looks exactly like "not pressed", so the
+> software cannot tell that the button has stopped working. A real AGV uses a latching
+> mushroom E-stop with a **normally-closed** contact, where a broken wire reads as a press.
+> The program supports that too: wire the NC contact between GPIO26 and GND and set
+> `"EStopButton": "LatchingNc"`. In that mode released = LOW, pressed or wire broken = HIGH,
+> and the stop clears only when the button is twisted out **and** *Reset E-Stop* is pressed.
 
-- **For the lab:** connect an indicator LED (any colour, e.g. blue/white) with a **330 Ω** resistor exactly
-  like the other LEDs, so you can see it switch.
-- **Driving a relay:** use a relay **module** with a transistor/opto input rated for 3.3 V logic. Never
-  connect a bare relay coil to a GPIO pin.
-- **Motor controller enable input:** connect only if it accepts 3.3 V logic; share GND.
-- Again: this signal is not a safety function on its own; see the warning at the top.
+Debounce: 2 consecutive "pressed" samples (20 ms) count as a press; "released" must be stable for
+50 ms before the next press can count, so contact bounce is never a second press (`LidarAgv:Safety` in `appsettings.json`).
 
-## 5. HD44780 16x2 LCD with PCF8574 I2C backpack (through a level shifter)
+For long wires in an electrically noisy robot, add an external **10 kΩ pull-up from GPIO26 to
+3.3 V** (pin 1) next to the Pi. The internal pull-up (~50 kΩ) is weak, and a stronger one
+makes the line less sensitive to interference. It does not change the logic.
 
-The backpack runs at **5 V** and has pull-up resistors to 5 V on SDA/SCL, so connecting it straight to the
-Pi would put 5 V on GPIO2/3. A bidirectional level shifter (e.g. a 4-channel BSS138 board) keeps the
-Pi side at 3.3 V.
+## Motion enable output
+
+GPIO21 is HIGH **only** when the zone is not STOP, the E-stop is not latched, the LiDAR data
+is fresh and the E-stop input is readable. Anything unknown drives it LOW.
+
+- It is a **3.3 V logic signal that can supply only a few mA**. It must not drive a relay coil
+  or a motor directly. Use a logic-level input (motor controller enable pin) or a relay
+  **module** with a transistor/optocoupler input that accepts 3.3 V.
+- Add an external **10 kΩ pull-down from GPIO21 to GND**. While the Pi boots, while the
+  program is not running, or if the pin is released, the line then reads LOW (= stop)
+  instead of floating.
+- For bench testing, an LED + 330 Ω on GPIO21 shows the state.
+
+> ### ⚠ A software stop is not an emergency stop
+> Motion enable is a *software* signal. Software can hang, a GPIO can fail HIGH, and a motor
+> controller can ignore its enable input. On a real AGV the E-stop's **second NC contact** must
+> be wired in series with the coil of a safety relay / contactor that **cuts motor power
+> directly**, with no software in that path. This project only provides the monitoring side.
 
 ```
- Raspberry Pi 5                 Level shifter               PCF8574 backpack
- 3.3 V (pin 1) ─────────────── LV        HV ──────────────── 5 V (pin 2/4) ── VCC
- GND   (pin 6) ─────────────── GND      GND ──────────────── GND ─────────── GND
- SDA   (pin 3) ─────────────── LV1      HV1 ─────────────────────────────── SDA
- SCL   (pin 5) ─────────────── LV2      HV2 ─────────────────────────────── SCL
+  Motor supply + ──[ E-stop NC contact #2 ]──[ safety relay / contactor coil ]── Motor supply −
+                                                       │
+                                     relay contact in the motor power line
 ```
 
-- **HV = 5 V, LV = 3.3 V, common ground on both sides.** Getting HV and LV the wrong way round is the most
-  common mistake.
-- Enable I2C once: `sudo raspi-config` → Interface Options → I2C → Yes, then reboot.
-- Find the address: `i2cdetect -y 1` (from `sudo apt install -y i2c-tools`). Usually **0x27** or **0x3F**;
-  set it in the GUI (Configuration → LCD I2C address) if it is not 0x27.
-- **Blank screen or a row of solid blocks:** turn the blue **contrast potentiometer** on the backpack.
-- Line 1 shows the closest obstacle (`Near: 0.42m 035°`), line 2 the state (`CLEAR`, `CAUTION - CLOSE`,
-  `STOP-TOO CLOSE`, `!! E-STOP !!`, `LIDAR FAULT`).
+## LiDAR and power
 
-## 6. RPLIDAR A1M8
+- RPLIDAR A1M8 → its CP2102 USB adapter → any Pi USB port, with a micro-USB **data** cable
+  (charge-only cables have no data wires: the LiDAR would spin but never show up as
+  `/dev/ttyUSB0`). The udev rule `LidarPi/deploy/99-rplidar.rules` creates `/dev/rplidar`.
+- Power the Pi 5 from a **5 V / 5 A** supply (the official 27 W USB-C PSU). On a 3 A
+  supply the Pi limits USB current to 600 mA in total, and the LiDAR motor can stall or
+  the adapter can reset.
 
-- Plug the LiDAR's USB adapter board into a Pi USB port with a micro-USB **data** cable. Charge-only cables
-  power the motor (it spins) but `lsusb` shows nothing.
-- `lsusb | grep 10c4` must show `Silicon Labs CP210x UART Bridge`; the udev rule
-  (`LidarPi/deploy/99-rplidar.rules`) then creates `/dev/rplidar`.
-- The motor is switched by the adapter's DTR line; no extra wiring.
+## LCD (stage 5)
 
-## 7. Power
+HD44780 16×2 with a PCF8574 I2C backpack at 5 V, through a bidirectional level shifter
+(e.g. BSS138 module) because the backpack's pull-ups would put 5 V on SDA/SCL:
 
-- Use the official **5 V / 5 A** Raspberry Pi 5 supply. With a weaker supply the Pi 5 limits USB current to
-  600 mA and the LiDAR motor can stall ("scan data timeout").
-- Total extra load in this project: LiDAR ≈ 0.5 A at motor start, LCD backlight ≈ 30–80 mA, LEDs ≈ 4 mA each.
+| Level shifter LV side | Pi | | Level shifter HV side | LCD backpack |
+|---|---|---|---|---|
+| LV | 3.3 V (pin 1) | | HV | 5 V (pin 2) → also backpack VCC |
+| GND | GND (pin 6) | | GND | backpack GND |
+| LV1 | SDA GPIO2 (pin 3) | | HV1 | SDA |
+| LV2 | SCL GPIO3 (pin 5) | | HV2 | SCL |
 
-## 8. Testing the wiring
+Enable I2C once (`sudo raspi-config nonint do_i2c 0`, then reboot). The backpack is usually at
+`0x27` (or `0x3F`); the address is set on the GUI's Configuration tab.
 
-Stop the service if it is running, then run the wiring test on the Pi:
-
-```bash
-sudo systemctl stop lidar-agv 2>/dev/null; cd ~/lidar-agv && ./LidarPi --gpio-test --seconds 20
-```
-
-1. Green, yellow and red light one at a time (1.5 s each), then all three together.
-2. Motion enable (pin 40) goes HIGH for 4 s (multimeter to GND ≈ 3.3 V), then LOW (≈ 0 V).
-3. For 20 s every change of the E-stop input is printed: **released = LOW, pressed = HIGH**.
-   If it reads HIGH while released, you are on the NO contact or a wire is loose.
-
-For the LCD:
+### Testing the LCD: `--lcd-test`
 
 ```bash
 sudo systemctl stop lidar-agv 2>/dev/null; cd ~/lidar-agv && ./LidarPi --lcd-test
@@ -166,3 +161,46 @@ sudo systemctl stop lidar-agv 2>/dev/null; cd ~/lidar-agv && ./LidarPi --lcd-tes
    `--address 0x3F` (for example) and set that address in the GUI.
 2. **Display test**: `LCD test 16x2 OK` / `0123456789ABCDEF`, a backlight blink, then every status message
    the service uses. Backlight on but no readable text = turn the contrast potentiometer.
+
+From the laptop: `./deploy.sh --lcd-test`.
+
+## Testing the wiring: `--gpio-check`
+
+Stop the service first if it is installed (`sudo systemctl stop lidar-agv`), then on the Pi:
+
+```bash
+cd ~/lidar-agv
+./LidarPi --gpio-check                   # LED walk, then watch the E-stop for 15 s
+./LidarPi --gpio-check --seconds 30      # watch the E-stop longer
+./LidarPi --gpio-check --motion          # also pulse motion enable HIGH for 2 s (E-stop must be released)
+```
+
+or from the laptop: `./deploy.sh --gpio-check`.
+
+What should happen:
+
+1. Green, yellow and red light **one at a time** in that order, then all three together. If
+   the order is wrong, two wires are swapped.
+2. Motion enable stays LOW (or, with `--motion`, measures ≈ 3.3 V between pin 40 and GND for
+   2 s).
+3. The E-stop line prints `released (pin HIGH)`. Press the button: `pressed (pin LOW)` and
+   `-> STOP latched (motion off)`, and the red LED turns on. Wait 2 s and press again: `-> RESTART` and the
+   red LED turns off. (With `LatchingNc`: `released (pin LOW)` at rest, `PRESSED / wire open
+   (pin HIGH)` when pressed or with the GPIO26 wire pulled off.)
+
+Exit code 0 means every pin opened without error. Whether the LEDs and button behaved as
+printed is up to your eyes.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `Unable to load shared library 'libgpiod.so.2'` (and v2 also fails) | `sudo apt install libgpiod2 gpiod` (Bookworm). On Trixie: `sudo apt install libgpiod3 gpiod`. |
+| `Permission denied` on `/dev/gpiochip*` | User not in the `gpio` group: `sudo usermod -aG gpio $USER`, then log out and in. Check with `groups`. |
+| `Device or resource busy` | Another program holds the line (the lidar-agv service, or a leftover `gpioset`). Stop it: `sudo systemctl stop lidar-agv`. |
+| Wrong pins react / nothing reacts | Check the chip: `gpiodetect` must list `pinctrl-rp1`, which is detected automatically. To force it, set `LidarAgv:Gpio:Chip` to its number (`0` on new kernels, `4` on older ones). `gpioinfo` shows which lines are in use. |
+| Push button: E-stop never changes | Button not between GPIO26 (pin 37) and GND, or a loose jumper. Measure the button with a meter: closed only while held. |
+| Push button: reads pressed when not touched | Button wired to 3.3 V instead of GND, or the NC pair of a 4-leg switch is used. |
+| LatchingNc: E-stop always reads PRESSED | Contact is NO instead of NC, a wire is open, or the switch is still latched in (twist to release). Measure the contact with a meter: closed when released. |
+| LatchingNc: E-stop always reads released, even when pressed | The contact is not in series between GPIO26 and GND (for example both wires on GND), or the NO contact is used. |
+| An LED never lights | LED reversed (long leg to the resistor/GPIO side), or wrong header pin. Count pins from pin 1 (the square pad). |

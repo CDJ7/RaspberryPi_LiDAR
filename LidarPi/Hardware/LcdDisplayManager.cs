@@ -58,6 +58,7 @@ public sealed class LcdDisplayManager : BackgroundService
     private readonly SafetyMonitor _safety;
     private readonly ConfigStore _config;
     private readonly LcdOptions _options;
+    private readonly double _minRangeM;   // LiDAR minimum range: readings at this limit are shown as "<0.15m"
     private readonly bool _simulate;
     private readonly ILogger<LcdDisplayManager> _logger;
     private readonly object _lock = new();
@@ -79,6 +80,7 @@ public sealed class LcdDisplayManager : BackgroundService
         _safety = safety;
         _config = config;
         _options = options.Value.Lcd;
+        _minRangeM = options.Value.Lidar.MinRangeM;
         _simulate = options.Value.Simulate;
         _logger = logger;
     }
@@ -178,11 +180,23 @@ public sealed class LcdDisplayManager : BackgroundService
         SafetyStatus? s = _safety.Status.Get();
         if (s is null) return (FitLine("LiDAR AGV"), FitLine("Starting..."));
 
-        string live = s.ClosestM is double d && s.BearingDeg is double b
-            ? string.Create(CultureInfo.InvariantCulture, $"Near: {d:0.00}m {Math.Round(b) % 360:000}{DegreeGlyph}")
-            : s.LidarFault ? "Near: --.--m" : "Near: none";
+        // WHY "<0.15m": the A1 cannot measure closer than its minimum range, so an object at
+        // 10 cm shows up only as readings AT the limit (or as a blocked sensor). Printing
+        // "0.15m" would claim a distance the sensor never measured.
+        string below = string.Create(CultureInfo.InvariantCulture, $"<{_minRangeM:0.00}m");
+        string live;
+        if (s.SensorBlocked)
+            live = $"Near: {below}";
+        else if (s.ClosestM is double d && s.BearingDeg is double b)
+        {
+            // "Near:<0.15m 030°" drops the space so it still fits the 16 columns.
+            string dist = d < _minRangeM + 0.01 ? below : string.Create(CultureInfo.InvariantCulture, $" {d:0.00}m");
+            live = string.Create(CultureInfo.InvariantCulture, $"Near:{dist} {Math.Round(b) % 360:000}{DegreeGlyph}");
+        }
+        else live = s.LidarFault ? "Near: --.--m" : "Near: none";
 
         if (s.EStopLatched) return (FitLine(live), FitLine(TextEStop));
+        if (s.SensorBlocked) return (FitLine(live), FitLine(TextStop));
         if (s.LidarFault) return (FitLine(live), FitLine(TextLidarFault));
         if (s.Zone == SafetyZone.Stop) return (FitLine(live), FitLine(TextStop));
         if (DateTime.UtcNow < _customUntilUtc) return (_customLine1, _customLine2);

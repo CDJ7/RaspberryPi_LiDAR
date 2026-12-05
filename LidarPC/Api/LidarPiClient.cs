@@ -35,6 +35,12 @@ public sealed class LidarPiClient : RestClientBase
     /// <summary>GET /api/scan: points, objects and status for the live view.</summary>
     public Task<ScanResponse> GetScanAsync(CancellationToken ct = default) => GetAsync<ScanResponse>("api/scan", ct);
 
+    /// <summary>GET /api/room: the room map learned on the Pi and the closest object in the room.</summary>
+    public Task<RoomMap> GetRoomAsync(CancellationToken ct = default) => GetAsync<RoomMap>("api/room", ct);
+
+    /// <summary>POST /api/room/reset: forget the learned walls (e.g. after moving the robot).</summary>
+    public Task<ApiMessage> ResetRoomAsync(CancellationToken ct = default) => PostAsync<ApiMessage>("api/room/reset", new { }, ct);
+
     /// <summary>GET /api/status: compact status.</summary>
     public Task<StatusResponse> GetStatusAsync(CancellationToken ct = default) => GetAsync<StatusResponse>("api/status", ct);
 

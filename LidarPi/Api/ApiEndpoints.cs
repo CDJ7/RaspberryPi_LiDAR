@@ -40,6 +40,14 @@ public static class ApiEndpoints
             return ok ? Results.Ok(new ApiMessage(message)) : Results.Conflict(new ApiError(message));
         });
 
+        // ---- room map (display only: learned walls + closest object in the room) ----------
+        api.MapGet("/room", (RoomMapper room) => Results.Ok(room.Build()));
+        api.MapPost("/room/reset", (RoomMapper room) =>
+        {
+            room.Reset();
+            return Results.Ok(new ApiMessage("Room map cleared. Keep the LiDAR still while it learns the walls again."));
+        });
+
         // ---- LCD -----------------------------------------------------------------------
         api.MapGet("/lcd", (ApiDeps d) => Results.Ok(d.Lcd.GetState()));
         api.MapPost("/lcd", (LcdRequest req, ApiDeps d) =>
@@ -177,7 +185,7 @@ public static class ApiEndpoints
         EmergencyStopLatch e = d.Safety.EStop;
         SafetyStatus? s = d.Safety.Status.Get();
         string? inputFault = s?.HardwareFaults.FirstOrDefault(f => f.StartsWith("E-stop input", StringComparison.Ordinal));
-        return Results.Ok(new EStopState(e.Pressed, e.RawPressed, e.RawPressed ? "HIGH" : "LOW", e.Latched, e.LatchReason,
+        return Results.Ok(new EStopState(e.Pressed, e.RawPressed, e.RawPressed == d.Safety.EStopPressedIsHigh ? "HIGH" : "LOW", e.Latched, e.LatchReason,
             e.LastTripUtc, e.TripCount, inputFault));
     }
 

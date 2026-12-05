@@ -187,6 +187,7 @@ public sealed class RpLidarA1 : LidarDevice
         SetMotor(true);
         // Let the motor reach speed before asking for data (the A1 sends nothing while it is still starting).
         cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(Math.Max(0.5, _options.MotorSpinUpSeconds)));
+        if (cancellationToken.IsCancellationRequested) yield break;   // stopped (E-stop / shutdown) during spin-up
         port.DiscardInBuffer();
         Send(CmdScan);
         var (size, continuous, type) = ReadDescriptor();
