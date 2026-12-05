@@ -147,7 +147,22 @@ HD44780 16×2 with a PCF8574 I2C backpack at 5 V, through a bidirectional level 
 | LV1 | SDA GPIO2 (pin 3) | | HV1 | SDA |
 | LV2 | SCL GPIO3 (pin 5) | | HV2 | SCL |
 
-Details and the I2C address check follow in stage 5.
+Enable I2C once (`sudo raspi-config nonint do_i2c 0`, then reboot). The backpack is usually at
+`0x27` (or `0x3F`); the address is set on the GUI's Configuration tab.
+
+### Testing the LCD: `--lcd-test`
+
+```bash
+sudo systemctl stop lidar-agv 2>/dev/null; cd ~/lidar-agv && ./LidarPi --lcd-test
+```
+
+1. **Bus scan** lists every backpack address that answers (0x20-0x27, 0x38-0x3F). Nothing found = wiring,
+   level shifter (HV/LV swapped, no 5 V) or I2C not enabled. Found at another address = run again with
+   `--address 0x3F` (for example) and set that address in the GUI.
+2. **Display test**: `LCD test 16x2 OK` / `0123456789ABCDEF`, a backlight blink, then every status message
+   the service uses. Backlight on but no readable text = turn the contrast potentiometer.
+
+From the laptop: `./deploy.sh --lcd-test`.
 
 ## Testing the wiring: `--gpio-check`
 

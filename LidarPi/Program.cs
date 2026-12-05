@@ -23,6 +23,8 @@ namespace LidarPi;
 /// front/left/back/right distances), then exit. Can be combined with <c>--simulate</c>.</item>
 /// <item><c>--gpio-check [--seconds N] [--motion]</c>: wiring test of the LEDs and the E-stop
 /// input (and, with <c>--motion</c>, the motion-enable output), then exit. No LiDAR needed.</item>
+/// <item><c>--lcd-test [--address 0x3F]</c>: I2C bus scan for the LCD backpack, then test
+/// patterns and every status message on the real LCD, then exit.</item>
 /// </list>
 /// </remarks>
 public static class Program
@@ -35,15 +37,19 @@ public static class Program
         bool check = HasFlag(args, "--check");
         bool gpioCheck = HasFlag(args, "--gpio-check");
         bool testMotion = HasFlag(args, "--motion");
+        bool lcdTest = HasFlag(args, "--lcd-test");
         int scansIndex = IndexOf(args, "--scans");
         int secondsIndex = IndexOf(args, "--seconds");
+        int addressIndex = IndexOf(args, "--address");
         int scans = IntAfter(args, scansIndex, 20, 1, 1000);
         int seconds = IntAfter(args, secondsIndex, 15, 1, 600);
+        int? address = addressIndex >= 0 && addressIndex + 1 < args.Length ? ParseI2cAddress(args[addressIndex + 1]) : null;
 
         // The generic host's command-line parser expects "--key value" pairs and would choke on
         // our bare switches, so strip them (and their numbers) before handing the rest (e.g. --urls) to the host.
         string[] hostArgs = args
-            .Where((a, i) => !IsOurFlag(a) && !(scansIndex >= 0 && i == scansIndex + 1) && !(secondsIndex >= 0 && i == secondsIndex + 1))
+            .Where((a, i) => !IsOurFlag(a) && !(scansIndex >= 0 && i == scansIndex + 1) && !(secondsIndex >= 0 && i == secondsIndex + 1)
+                && !(addressIndex >= 0 && i == addressIndex + 1))
             .ToArray();
 
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -54,8 +60,14 @@ public static class Program
             ContentRootPath = AppContext.BaseDirectory,
         });
 
-        ConfigureServices(builder, simulate, check, gpioCheck);
+        ConfigureServices(builder, simulate, check, gpioCheck, lcdTest);
         WebApplication app = builder.Build();
+
+        if (lcdTest)
+        {
+            // --lcd-test: no web server, no LiDAR, no GPIO - only the I2C LCD, then exit.
+            return app.Services.GetRequiredService<LcdCheck>().Run(address);
+        }
 
         if (gpioCheck)
         {
@@ -101,7 +113,19 @@ public static class Program
         || arg.Equals("--scans", StringComparison.OrdinalIgnoreCase)
         || arg.Equals("--gpio-check", StringComparison.OrdinalIgnoreCase)
         || arg.Equals("--seconds", StringComparison.OrdinalIgnoreCase)
-        || arg.Equals("--motion", StringComparison.OrdinalIgnoreCase);
+        || arg.Equals("--motion", StringComparison.OrdinalIgnoreCase)
+        || arg.Equals("--lcd-test", StringComparison.OrdinalIgnoreCase)
+        || arg.Equals("--address", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Parses "0x3F", "3F" or "63" as an I2C address; null if it is not a valid 7-bit address.</summary>
+    /// <remarks>Plain digits are read as hex too, because i2cdetect prints addresses in hex.</remarks>
+    private static int? ParseI2cAddress(string text)
+    {
+        string t = text.Trim();
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) t = t[2..];
+        bool ok = int.TryParse(t, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int a);
+        return ok && a is >= 0x03 and <= 0x77 ? a : null;
+    }
 
     /// <summary>
     /// Limits the log to warnings and errors for the check modes, so their printed table stays
@@ -116,7 +140,7 @@ public static class Program
     }
 
     /// <summary>Registers options, hardware wrappers, background services and the API.</summary>
-    private static void ConfigureServices(WebApplicationBuilder builder, bool simulate, bool check, bool gpioCheck)
+    private static void ConfigureServices(WebApplicationBuilder builder, bool simulate, bool check, bool gpioCheck, bool lcdTest)
     {
         // Integrates with systemd: "Type=notify" readiness, journal log format, SIGTERM -> clean stop.
         // It is a no-op when not started by systemd (e.g. F5 in Visual Studio).
@@ -145,6 +169,14 @@ public static class Program
         // only sees the abstract LidarDevice.
         if (simulate) builder.Services.AddSingleton<LidarDevice, SimulatedLidar>();
         else builder.Services.AddSingleton<LidarDevice, RpLidarA1>();
+
+        if (lcdTest)
+        {
+            // --lcd-test prints its own results; I2C errors still show.
+            QuietLogging(builder);
+            builder.Services.AddSingleton<LcdCheck>();
+            return;
+        }
 
         if (gpioCheck)
         {

@@ -36,8 +36,9 @@ dotnet build LidarAgv.sln                                  # must finish with 0 
 dotnet run --project LidarPi -- --simulate                 # full Pi app on this laptop, fake LiDAR, API on :5000
 dotnet run --project LidarPi -- --check --simulate         # LiDAR self-test against the simulator
 dotnet run --project LidarPi -- --gpio-check --simulate    # LED / E-stop / motion-enable wiring test (real pins on the Pi)
+dotnet run --project LidarPi -- --lcd-test --simulate      # LCD test (real one: I2C scan + test patterns on the Pi)
 python3 tools/linux-viewer/lidar_viewer.py --host localhost # watch the simulator (password: changeme)
-./deploy.sh [--check|--gpio-check|--run|--restart]                      # publish linux-arm64 and rsync to the Pi
+./deploy.sh [--check|--gpio-check|--lcd-test|--run|--restart]                      # publish linux-arm64 and rsync to the Pi
 curl -u admin:changeme http://localhost:5000/api/status    # quick API check
 ```
 
