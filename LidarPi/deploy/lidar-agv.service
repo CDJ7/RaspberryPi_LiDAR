@@ -1,0 +1,41 @@
+# systemd unit for LidarPi: starts the LiDAR safety monitor at boot, with no keyboard, login
+# or manual command (course requirement), and restarts it if it ever exits.
+#
+# Installed by deploy/install.sh, which replaces the user name "cdj5x" and the folder
+# "/home/cdj5x/lidar-agv" with the real ones. Manual install (same result):
+#   sudo cp deploy/lidar-agv.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now lidar-agv
+# Check it:   systemctl status lidar-agv      Live log:   journalctl -u lidar-agv -f
+
+[Unit]
+Description=LiDAR AGV safety monitor (LidarPi: RPLIDAR, LEDs, E-stop, LCD, REST API)
+# Wait for an IP address so the REST API is reachable as soon as the service is up.
+Wants=network-online.target
+After=network-online.target
+# Never give up restarting a safety monitor (default: stop after 5 failures in 10 s).
+StartLimitIntervalSec=0
+
+[Service]
+# "notify": the program tells systemd when it is really ready (Microsoft.Extensions.Hosting.Systemd).
+Type=notify
+# Runs as the normal user, NOT root: only the groups below give it the hardware it needs.
+User=cdj5x
+Group=cdj5x
+# gpio = LEDs/E-stop/motion enable, i2c = LCD, dialout = /dev/rplidar (serial).
+SupplementaryGroups=gpio i2c dialout
+WorkingDirectory=/home/cdj5x/lidar-agv
+ExecStart=/home/cdj5x/lidar-agv/LidarPi
+# Creates /var/lib/lidar-agv owned by the user above: the nonvolatile config.json lives there.
+StateDirectory=lidar-agv
+Environment=DOTNET_ENVIRONMENT=Production
+# Safety monitor: always bring it back, but not in a tight loop if the binary is broken.
+Restart=always
+RestartSec=2
+# SIGTERM -> the program drives motion enable LOW, turns the LEDs off, stops the LiDAR motor
+# and clears the LCD before it exits. 15 s is plenty; after that systemd kills it.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -38,7 +38,8 @@ dotnet run --project LidarPi -- --check --simulate         # LiDAR self-test aga
 dotnet run --project LidarPi -- --gpio-check --simulate    # LED / E-stop / motion-enable wiring test (real pins on the Pi)
 dotnet run --project LidarPi -- --lcd-test --simulate      # LCD test (real one: I2C scan + test patterns on the Pi)
 python3 tools/linux-viewer/lidar_viewer.py --host localhost # watch the simulator (password: changeme)
-./deploy.sh [--check|--gpio-check|--lcd-test|--run|--restart]                      # publish linux-arm64 and rsync to the Pi
+./deploy.sh [--install|--restart|--check|--gpio-check|--lcd-test|--run]           # publish linux-arm64 and rsync to the Pi
+./make-zip.sh                                              # build check + LidarAgv.zip for Canvas
 curl -u admin:changeme http://localhost:5000/api/status    # quick API check
 ```
 
@@ -77,7 +78,8 @@ commands with `export DOTNET_ROOT=~/.dotnet PATH=~/.dotnet:$PATH`.
 3. ✅ Real RPLIDAR driver + `--check` (verified on the Pi: info, health and scanning)
 4. ✅ GPIO LEDs, E-stop push button (press = stop, press again = restart), motion enable + `WIRING.md` (verified on the Pi 2026-12-04)
 5. ✅ LCD on real hardware (I2C enabled with raspi-config, PCF8574 at 0x27; verified 2026-12-04)
-6. ⏳ systemd service, sudoers, `deploy.ps1`, `make-zip.ps1` (+ Linux equivalent), README bring-up guide,
-   `REQUIREMENTS_MAP.md`, proposal "Description" text
+6. ✅ (code + docs; NOT yet run on the Pi) systemd service, sudoers, `LidarPi/deploy/install.sh`,
+   `deploy.ps1`, `make-zip.ps1` / `make-zip.sh`, README bring-up guide, `REQUIREMENTS_MAP.md` (with the
+   proposal Description text). `deploy.ps1` / `make-zip.ps1` are untested (no PowerShell on the laptop).
 
 Check in with the user after each stage.

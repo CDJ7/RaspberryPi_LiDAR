@@ -1,0 +1,11 @@
+# sudoers rule for LidarPi: lets the service user run EXACTLY ONE command as root without a
+# password - the shutdown that POST /api/shutdown triggers (Services/ShutdownService.cs runs
+# "sudo -n /sbin/shutdown -h now"). No other command, and no other arguments, are allowed.
+#
+# Installed by deploy/install.sh (with the real user name). Manual install, checked first so a
+# typo can never lock you out of sudo:
+#   sudo visudo -cf deploy/lidar-agv.sudoers
+#   sudo install -m 0440 -o root -g root deploy/lidar-agv.sudoers /etc/sudoers.d/lidar-agv
+# Test (only LISTS the permission, does NOT shut down; prints the command if allowed):
+#   sudo -n -l /sbin/shutdown -h now
+cdj5x ALL=(root) NOPASSWD: /sbin/shutdown -h now
