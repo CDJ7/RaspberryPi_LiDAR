@@ -1,3 +1,5 @@
+// System.Device.Gpio (NuGet "System.Device.Gpio"): GpioController, PinMode and PinValue for the
+// Pi's GPIO lines through the libgpiod driver (see GpioChipLocator).
 using System.Device.Gpio;
 
 namespace LidarPi.Hardware;

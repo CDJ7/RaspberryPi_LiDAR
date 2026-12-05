@@ -1,6 +1,8 @@
 // System.IO.Ports (NuGet "System.IO.Ports"): SerialPort, used to talk to the RPLIDAR through
 // its CP2102 USB-UART adapter (/dev/rplidar -> /dev/ttyUSB0 on the Pi, COMx on Windows).
 using System.Buffers.Binary;
+// System.IO.Ports (NuGet "System.IO.Ports"): SerialPort for the RPLIDAR's CP2102 USB-UART
+// adapter, including the DTR line that switches the A1's motor.
 using System.IO.Ports;
 using LidarPi.Config;
 using Microsoft.Extensions.Options;
