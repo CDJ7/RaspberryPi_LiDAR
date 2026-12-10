@@ -70,6 +70,18 @@ sensor, an unreadable E-stop pin, an exception in the safety loop. This software
 Without Visual Studio: `dotnet run --project LidarPi -- --simulate` in one terminal and
 `dotnet run --project LidarPC` in another.
 
+### Make a stand-alone LidarPC.exe (Windows)
+
+To run the GUI without Visual Studio (for example on the lab PC for the demo), publish it as one
+`.exe` that already contains .NET:
+
+- **Visual Studio:** right-click **LidarPC** → **Publish…** → profile **Windows-x64** → **Publish**.
+- **Command line:** `dotnet publish LidarPC -p:PublishProfile=Windows-x64`
+
+The result is `LidarPC\bin\publish\win-x64\LidarPC.exe` (about 70 MB). Copy it anywhere (desktop,
+USB stick) and double-click it; nothing has to be installed on that PC. Windows SmartScreen may
+warn about an unknown publisher the first time: **More info → Run anyway**.
+
 ### Linux laptop
 
 C# does not need Visual Studio: the .NET 8 SDK's `dotnet` command builds, runs and publishes
